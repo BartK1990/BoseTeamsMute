@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BoseTeamsMute</AssemblyName>
+    <RootNamespace>BoseTeamsMute</RootNamespace>
+    <StartupObject>BoseTeamsMute.Program</StartupObject>
+    <!-- Single-file, no console window -->
+    <SelfContained>false</SelfContained>
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+</Project>
