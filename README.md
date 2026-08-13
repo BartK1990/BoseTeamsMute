@@ -58,14 +58,36 @@ The exe will be under `bin\Release\net8.0-windows\win-x64\publish\`.
    that's Windows' own confirmation that the global mute shortcut reached
    an active calling app.
 
+## Diagnosing "nothing happens"
+
+Right-click the tray icon for two debug helpers:
+
+- **Simulate MFB press (test)** — fires the exact same code path a real MFB
+  press would, without needing the headset at all. If Teams mutes/unmutes
+  when you click this, the Win+Alt+K injection side works and the problem
+  is upstream (the headset press isn't reaching the app — see below). If
+  Teams *doesn't* react even to this, the problem is downstream (Windows'
+  Win+Alt+K shortcut isn't reaching Teams — see below).
+- **Open debug log** — opens `%LocalAppData%\BoseTeamsMute\debug.log`,
+  which records every hook install attempt, every `SendInput` call, and any
+  volume/media key the low-level hook sees (nothing else — it never logs
+  ordinary keystrokes). Press the MFB once and check the log:
+  - **No new line appears at all** → Windows isn't delivering the key to
+    this app's hook. Confirm the QC45 is connected with the audio/media
+    profile (Settings → Bluetooth & devices → your QC45), not just
+    "hands-free"/headset only, and test with a media player open (e.g.
+    Spotify) — if a single MFB press doesn't pause/resume it *before* this
+    app is running, Windows isn't receiving the key at all, which is a
+    Bluetooth/driver issue, not this app.
+  - **A line like `Hook saw VK 0xB3 (down)`** → the app saw the press and
+    sent Win+Alt+K; if Teams still didn't react, see the next
+    troubleshooting item below.
+  - **A different VK (e.g. `0xB0`/next-track) fires instead of `0xB3`** →
+    your headset/BT stack is mapping the MFB to a different media key than
+    expected; let us know the code and it can be added.
+
 ## Troubleshooting
 
-- **Nothing happens on MFB press**: Open Windows Settings → Bluetooth &
-  devices → your QC45 → make sure it's connected with the audio/media
-  profile (not just "hands-free"/headset only). Test with a media player
-  open (e.g. Spotify) first — if a single MFB press doesn't pause/resume
-  it *before* this app is running, Windows isn't receiving the key at all,
-  and that's a Bluetooth/driver issue, not this app.
 - **Win+Alt+K toggles the taskbar icon but not the actual Teams mic**:
   This exact bug has recurred across new-Teams releases (this app is only
   as reliable as Microsoft's own shortcut implementation). Fully close and

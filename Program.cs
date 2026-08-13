@@ -55,17 +55,60 @@ namespace BoseTeamsMute
             menu.Items.Add(startWithWindows);
 
             menu.Items.Add(new ToolStripSeparator());
+
+            // Lets you confirm the Win+Alt+K injection works at all, independent
+            // of whether the headset/Bluetooth stack is delivering the MFB press.
+            menu.Items.Add("Simulate MFB press (test)", null, (_, _) => OnMfbSinglePress());
+            menu.Items.Add("Open debug log", null, (_, _) => OpenDebugLog());
+
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Exit", null, (_, _) => ExitApp());
 
             _trayIcon.ContextMenuStrip = menu;
 
+            Log.Write("=== BoseTeamsMute starting ===");
+
             _hook = new KeyboardHook();
             _hook.MediaPlayPausePressed += OnMfbSinglePress;
-            _hook.Start();
+            try
+            {
+                _hook.Start();
+                Log.Write("Keyboard hook installed.");
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"Keyboard hook FAILED to install: {ex}");
+                MessageBox.Show(
+                    "BoseTeamsMute could not install its keyboard hook, so it won't be able " +
+                    "to react to the MFB button. See the debug log for details.",
+                    "BoseTeamsMute", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private static void OpenDebugLog()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Log.FilePath)!);
+                if (!File.Exists(Log.FilePath))
+                    File.WriteAllText(Log.FilePath, string.Empty);
+
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = Log.FilePath,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Couldn't open the log file:\n{Log.FilePath}\n\n{ex.Message}",
+                    "BoseTeamsMute", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void OnMfbSinglePress()
         {
+            Log.Write("MFB single-press handled -> sending Win+Alt+K.");
             _muted = !_muted;
             NativeInput.SendGlobalMuteToggle(); // Win+Alt+K
 
@@ -99,8 +142,25 @@ namespace BoseTeamsMute
     {
         private const int WH_KEYBOARD_LL = 13;
         private const int WM_KEYDOWN = 0x0100;
+        private const int WM_KEYUP = 0x0101;
         private const int WM_SYSKEYDOWN = 0x0104;
+        private const int WM_SYSKEYUP = 0x0105;
         private const int VK_MEDIA_PLAY_PAUSE = 0xB3;
+
+        // Whitelist of "special" VKs worth logging for diagnosing what the
+        // headset is actually sending. Deliberately does NOT include normal
+        // keys - this must never behave like a keylogger.
+        private static readonly HashSet<int> DiagnosticVks = new()
+        {
+            0xAD, // VK_VOLUME_MUTE
+            0xAE, // VK_VOLUME_DOWN
+            0xAF, // VK_VOLUME_UP
+            0xB0, // VK_MEDIA_NEXT_TRACK
+            0xB1, // VK_MEDIA_PREV_TRACK
+            0xB2, // VK_MEDIA_STOP
+            0xB3, // VK_MEDIA_PLAY_PAUSE
+            0xB5, // VK_LAUNCH_MEDIA_SELECT
+        };
 
         private LowLevelKeyboardProc? _proc;
         private IntPtr _hookId = IntPtr.Zero;
@@ -130,13 +190,24 @@ namespace BoseTeamsMute
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
+            if (nCode >= 0)
             {
-                int vkCode = Marshal.ReadInt32(lParam);
-                if (vkCode == VK_MEDIA_PLAY_PAUSE)
+                bool isDown = wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN;
+                bool isUp = wParam == (IntPtr)WM_KEYUP || wParam == (IntPtr)WM_SYSKEYUP;
+
+                if (isDown || isUp)
                 {
-                    MediaPlayPausePressed?.Invoke();
-                    return 1; // swallow - don't pass to other apps
+                    int vkCode = Marshal.ReadInt32(lParam);
+
+                    if (DiagnosticVks.Contains(vkCode))
+                        Log.Write($"Hook saw VK 0x{vkCode:X2} ({(isDown ? "down" : "up")}).");
+
+                    if (vkCode == VK_MEDIA_PLAY_PAUSE)
+                    {
+                        if (isDown)
+                            MediaPlayPausePressed?.Invoke();
+                        return 1; // swallow both down and up - don't pass to other apps
+                    }
                 }
             }
             return CallNextHookEx(_hookId, nCode, wParam, lParam);
@@ -169,7 +240,12 @@ namespace BoseTeamsMute
         private const ushort VK_K = 0x4B;
 
         private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const uint MAPVK_VK_TO_VSC = 0;
+
+        [DllImport("user32.dll")]
+        private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KEYBDINPUT
@@ -224,24 +300,49 @@ namespace BoseTeamsMute
 
         public static void SendGlobalMuteToggle()
         {
-            INPUT Down(ushort vk) => new INPUT
+            // Fill in real hardware scan codes (and mark Win as an extended
+            // key) rather than leaving wScan at 0, the same way AutoHotkey's
+            // Send does. Some global-hotkey listeners key off the scan code
+            // in the input packet, not just the virtual-key code, so a
+            // scan-code-less SendInput can look like a real Win+Alt+K to some
+            // apps but be silently ignored by others.
+            INPUT Make(ushort vk, bool keyUp)
             {
-                type = INPUT_KEYBOARD,
-                U = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = 0 } }
-            };
-            INPUT Up(ushort vk) => new INPUT
-            {
-                type = INPUT_KEYBOARD,
-                U = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP } }
-            };
+                bool extended = vk == VK_LWIN;
+                uint flags = keyUp ? KEYEVENTF_KEYUP : 0;
+                if (extended) flags |= KEYEVENTF_EXTENDEDKEY;
+
+                return new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT
+                        {
+                            wVk = vk,
+                            wScan = (ushort)MapVirtualKey(vk, MAPVK_VK_TO_VSC),
+                            dwFlags = flags
+                        }
+                    }
+                };
+            }
 
             var inputs = new[]
             {
-                Down(VK_LWIN), Down(VK_MENU), Down(VK_K),
-                Up(VK_K), Up(VK_MENU), Up(VK_LWIN)
+                Make(VK_LWIN, false), Make(VK_MENU, false), Make(VK_K, false),
+                Make(VK_K, true), Make(VK_MENU, true), Make(VK_LWIN, true)
             };
 
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent != inputs.Length)
+            {
+                int err = Marshal.GetLastWin32Error();
+                Log.Write($"SendInput only accepted {sent}/{inputs.Length} events. GetLastError={err}");
+            }
+            else
+            {
+                Log.Write("SendInput: Win+Alt+K sent successfully.");
+            }
         }
     }
 
